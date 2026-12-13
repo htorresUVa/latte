@@ -220,6 +220,36 @@ private final class TranscriptWatcher {
     }
 }
 
+/// Reconoce Claude Code por su ejecutable o por el script que ejecuta Node o Bun.
+nonisolated enum ClaudeCodeProcess {
+    /// Script de la CLI en el paquete de npm (versiones que se ejecutan con Node o Bun).
+    static let scriptSuffix = "/@anthropic-ai/claude-code/cli.js"
+
+    /// Ejecutable de Claude Code: un binario llamado `claude` o una versión del instalador
+    /// nativo (`…/claude/versions/<versión>`).
+    static func isExecutable(path: String) -> Bool {
+        (path as NSString).lastPathComponent == "claude" || path.contains("/claude/versions/")
+    }
+
+    /// `arguments` (con `argv[0]`) de un proceso de Node o Bun que ejecuta la CLI.
+    /// Solo cuenta el script que se ejecuta, no cualquier argumento: `node build.js
+    /// …/claude-code-examples` no es Claude Code. Al lanzarse con `claude`, el script
+    /// llega como el enlace de `bin` (`/opt/homebrew/bin/claude`), así que se resuelve.
+    static func isScript(arguments: [String], resolve: (String) -> String = resolvingSymlinks) -> Bool {
+        var rest = arguments.dropFirst().drop { $0.hasPrefix("-") }
+        if rest.first == "run" { rest = rest.dropFirst().drop { $0.hasPrefix("-") } }
+        guard let script = rest.first, !script.isEmpty else { return false }
+        return resolve(script).hasSuffix(scriptSuffix)
+    }
+
+    /// Ruta real de `path` si es absoluta; si es relativa (al directorio del proceso), tal cual.
+    static func resolvingSymlinks(_ path: String) -> String {
+        guard path.hasPrefix("/"), let real = realpath(path, nil) else { return path }
+        defer { free(real) }
+        return String(cString: real)
+    }
+}
+
 /// Foto de la tabla de procesos.
 private struct ProcessTable {
     let pids: [pid_t]
@@ -255,13 +285,13 @@ private struct ProcessTable {
     func claudeCodePIDs() -> [pid_t] {
         pids.filter { pid in
             guard let name = names[pid] else { return false }
-            let isVersion = name.contains(".") && name.allSatisfy { $0.isNumber || $0 == "." }
             if name == "node" || name == "bun" {
-                return Self.processArguments(of: pid).arguments.contains { $0.contains("claude-code") }
+                return ClaudeCodeProcess.isScript(arguments: Self.processArguments(of: pid).arguments)
             }
+            let isVersion = name.contains(".") && name.allSatisfy { $0.isNumber || $0 == "." }
             guard isVersion || name.lowercased().hasPrefix("claude") else { return false }
             guard let path = Self.path(of: pid) else { return false }
-            return (path as NSString).lastPathComponent == "claude" || path.contains("/claude/versions/")
+            return ClaudeCodeProcess.isExecutable(path: path)
         }
     }
 

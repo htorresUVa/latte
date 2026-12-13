@@ -8,7 +8,18 @@
 
 /* Begin PBXFileReference section */
 		LA7E00000000000000000001 /* Latte.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Latte.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		LA7E00000000000000000010 /* LatteTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = LatteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXContainerItemProxy section */
+		LA7E00000000000000000015 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = LA7E00000000000000000009 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = LA7E00000000000000000006;
+			remoteInfo = Latte;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		LA7E00000000000000000002 /* Latte */ = {
@@ -16,10 +27,22 @@
 			path = Latte;
 			sourceTree = "<group>";
 		};
+		LA7E00000000000000000011 /* LatteTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = LatteTests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		LA7E00000000000000000003 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		LA7E00000000000000000012 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -33,6 +56,7 @@
 			isa = PBXGroup;
 			children = (
 				LA7E00000000000000000002 /* Latte */,
+				LA7E00000000000000000011 /* LatteTests */,
 				LA7E00000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +65,7 @@
 			isa = PBXGroup;
 			children = (
 				LA7E00000000000000000001 /* Latte.app */,
+				LA7E00000000000000000010 /* LatteTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -70,6 +95,29 @@
 			productReference = LA7E00000000000000000001 /* Latte.app */;
 			productType = "com.apple.product-type.application";
 		};
+		LA7E00000000000000000017 /* LatteTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = LA7E00000000000000000018 /* Build configuration list for PBXNativeTarget "LatteTests" */;
+			buildPhases = (
+				LA7E00000000000000000013 /* Sources */,
+				LA7E00000000000000000012 /* Frameworks */,
+				LA7E00000000000000000014 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				LA7E00000000000000000016 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				LA7E00000000000000000011 /* LatteTests */,
+			);
+			name = LatteTests;
+			packageProductDependencies = (
+			);
+			productName = LatteTests;
+			productReference = LA7E00000000000000000010 /* LatteTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -82,6 +130,10 @@
 				TargetAttributes = {
 					LA7E00000000000000000006 = {
 						CreatedOnToolsVersion = 27.2;
+					};
+					LA7E00000000000000000017 = {
+						CreatedOnToolsVersion = 27.2;
+						TestTargetID = LA7E00000000000000000006;
 					};
 				};
 			};
@@ -101,12 +153,20 @@
 			projectRoot = "";
 			targets = (
 				LA7E00000000000000000006 /* Latte */,
+				LA7E00000000000000000017 /* LatteTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		LA7E00000000000000000008 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		LA7E00000000000000000014 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -123,7 +183,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		LA7E00000000000000000013 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		LA7E00000000000000000016 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = LA7E00000000000000000006 /* Latte */;
+			targetProxy = LA7E00000000000000000015 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		LA7E0000000000000000000C /* Debug */ = {
@@ -248,6 +323,40 @@
 			};
 			name = Release;
 		};
+		LA7E00000000000000000019 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.latte.LatteTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Latte.app/Contents/MacOS/Latte";
+			};
+			name = Debug;
+		};
+		LA7E0000000000000000001A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.latte.LatteTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Latte.app/Contents/MacOS/Latte";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -265,6 +374,15 @@
 			buildConfigurations = (
 				LA7E0000000000000000000E /* Debug */,
 				LA7E0000000000000000000F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		LA7E00000000000000000018 /* Build configuration list for PBXNativeTarget "LatteTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				LA7E00000000000000000019 /* Debug */,
+				LA7E0000000000000000001A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
