@@ -61,6 +61,8 @@ struct ClaudeCodeProcessTests {
     @Test func nativeExecutablesAreClaudeCode() {
         #expect(ClaudeCodeProcess.isExecutable(path: "/Users/me/.local/share/claude/versions/2.1.346"))
         #expect(ClaudeCodeProcess.isExecutable(path: "/opt/homebrew/Caskroom/claude-code/2.1.346/claude"))
+        #expect(ClaudeCodeProcess.isExecutable(
+            path: "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"))
     }
 
     @Test func otherExecutablesAreNotClaudeCode() {

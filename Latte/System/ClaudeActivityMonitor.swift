@@ -224,11 +224,15 @@ private final class TranscriptWatcher {
 nonisolated enum ClaudeCodeProcess {
     /// Script de la CLI en el paquete de npm (versiones que se ejecutan con Node o Bun).
     static let scriptSuffix = "/@anthropic-ai/claude-code/cli.js"
+    /// Binario nativo que el paquete de npm copia sobre su `bin/claude.exe` al instalarse.
+    static let npmBinarySuffix = "/@anthropic-ai/claude-code/bin/claude.exe"
 
-    /// Ejecutable de Claude Code: un binario llamado `claude` o una versión del instalador
-    /// nativo (`…/claude/versions/<versión>`).
+    /// Ejecutable de Claude Code: un binario llamado `claude`, una versión del instalador
+    /// nativo (`…/claude/versions/<versión>`) o el binario del paquete de npm.
     static func isExecutable(path: String) -> Bool {
-        (path as NSString).lastPathComponent == "claude" || path.contains("/claude/versions/")
+        (path as NSString).lastPathComponent == "claude"
+            || path.contains("/claude/versions/")
+            || path.hasSuffix(npmBinarySuffix)
     }
 
     /// `arguments` (con `argv[0]`) de un proceso de Node o Bun que ejecuta la CLI.
@@ -281,7 +285,8 @@ private struct ProcessTable {
     /// Procesos de Claude Code, se instale como se instale:
     /// - Instalador nativo: `~/.local/share/claude/versions/<versión>` (el proceso se llama como la versión).
     /// - Homebrew, extensiones de IDE, app de escritorio: un ejecutable llamado `claude`.
-    /// - npm: `node …/@anthropic-ai/claude-code/cli.js`.
+    /// - npm: el binario nativo en `…/@anthropic-ai/claude-code/bin/claude.exe` o, en
+    ///   versiones antiguas, `node …/@anthropic-ai/claude-code/cli.js`.
     func claudeCodePIDs() -> [pid_t] {
         pids.filter { pid in
             guard let name = names[pid] else { return false }
