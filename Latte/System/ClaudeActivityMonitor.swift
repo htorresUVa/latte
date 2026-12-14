@@ -30,7 +30,8 @@ extension ClaudeActivity {
 ///   así escribir un mensaje largo no cuenta como trabajo.
 ///
 /// **App de Claude** (chat): mientras genera una respuesta sus procesos gastan CPU de
-/// forma sostenida; abierta y en reposo, casi nada.
+/// forma sostenida; abierta y en reposo, casi nada. Usarla (desplazarse, cambiar de chat)
+/// gasta lo mismo que generar, así que solo empieza a contar sin actividad del usuario.
 ///
 /// Para evitar falsos positivos hacen falta varias muestras seguidas para empezar y
 /// para terminar. Solo sondea mientras `isMonitoring` está activado.
@@ -67,7 +68,11 @@ final class ClaudeActivityMonitor: ClaudeActivity {
     /// separado: sumarlas haría que varias sesiones en reposo pareciesen una trabajando.
     private static let codeBusyCPU = 0.03
     /// CPU de todos los procesos de la app de Claude a partir de la cual está generando.
-    private static let appBusyCPU = 0.12
+    nonisolated static let appBusyCPU = 0.12
+    /// Mirar la app (desplazarse, cambiar de chat) gasta tanta CPU como generar: para
+    /// empezar a contar, el usuario debe llevar este tiempo sin tocar teclado ni ratón.
+    /// Si lo está usando, el Mac no se dormirá de todos modos.
+    nonisolated static let appUserIdle: TimeInterval = 15
     /// Una escritura en el transcript más reciente que esto es trabajo en curso.
     private static let transcriptFresh: TimeInterval = interval + 1
     /// Actividad reciente que valida la CPU al empezar (el usuario envió algo).
@@ -145,14 +150,23 @@ final class ClaudeActivityMonitor: ClaudeActivity {
         } else {
             // La app es un único programa repartido en varios procesos: aquí sí se suman.
             let appUsage = usages(appPIDs).reduce(0, +)
-            let busy = appUsage >= Self.appBusyCPU
-            Self.log.debug("app pids=\(appPIDs.count) cpu=\(appUsage * 100, format: .fixed(precision: 1))% busy=\(busy)")
+            let userIdle = ScreenSaverController.userIdleTime()
+            let busy = Self.appIsBusy(cpu: appUsage, userIdle: userIdle, alreadyOn: app.isOn)
+            Self.log.debug("app pids=\(appPIDs.count) cpu=\(appUsage * 100, format: .fixed(precision: 1))% idle=\(userIdle, format: .fixed(precision: 0))s busy=\(busy)")
             appOn = app.feed(busy, start: Self.startSamples, stop: Self.stopSamples)
         }
 
         cpuTimes = newTimes
         let current: Source? = codeOn ? .code : (appOn ? .app : nil)
         if current != working { working = current }
+    }
+}
+
+extension ClaudeActivityMonitor {
+    /// Una muestra de la app de Claude cuenta como trabajo si gasta CPU y el usuario no la
+    /// está usando. Ya en marcha, basta la CPU: tocar el ratón no corta una respuesta.
+    nonisolated static func appIsBusy(cpu: Double, userIdle: TimeInterval, alreadyOn: Bool) -> Bool {
+        cpu >= appBusyCPU && (alreadyOn || userIdle >= appUserIdle)
     }
 }
 

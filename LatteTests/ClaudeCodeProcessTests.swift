@@ -70,3 +70,23 @@ struct ClaudeCodeProcessTests {
         #expect(!ClaudeCodeProcess.isExecutable(path: "/tmp/claude.exe"))
     }
 }
+
+/// La app de Claude gasta la misma CPU al mirarla que al generar: solo cuenta sin uso.
+struct ClaudeAppActivityTests {
+    @Test func browsingTheAppIsNotWork() {
+        #expect(!ClaudeActivityMonitor.appIsBusy(cpu: 0.25, userIdle: 2, alreadyOn: false))
+    }
+
+    @Test func generatingWhileAwayIsWork() {
+        #expect(ClaudeActivityMonitor.appIsBusy(cpu: 0.25, userIdle: 20, alreadyOn: false))
+    }
+
+    @Test func touchingTheMouseDoesNotStopAnAnswerInProgress() {
+        #expect(ClaudeActivityMonitor.appIsBusy(cpu: 0.25, userIdle: 1, alreadyOn: true))
+    }
+
+    @Test func idleAppIsNotWork() {
+        #expect(!ClaudeActivityMonitor.appIsBusy(cpu: 0.02, userIdle: 600, alreadyOn: false))
+        #expect(!ClaudeActivityMonitor.appIsBusy(cpu: 0.02, userIdle: 1, alreadyOn: true))
+    }
+}
