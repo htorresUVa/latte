@@ -2,9 +2,19 @@ import Foundation
 import IOKit.ps
 import Observation
 
+/// Lo que `WakeController` necesita saber de la batería (simulable en pruebas).
+protocol BatteryReading: AnyObject {
+    /// `nil` en Macs sin batería.
+    var status: BatteryStatus? { get }
+    /// Escuchar los cambios de batería.
+    var isMonitoring: Bool { get set }
+    /// Relee el estado ahora.
+    func refresh()
+}
+
 /// Lee el estado de la batería y avisa cuando cambia (sin sondeo: IOKit nos notifica).
 @Observable
-final class BatteryMonitor {
+final class BatteryMonitor: BatteryReading {
     /// `nil` en Macs sin batería.
     private(set) var status: BatteryStatus?
 

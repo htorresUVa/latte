@@ -34,7 +34,7 @@ final class WakeController {
 
     let preferences: Preferences
     let screenSaver = ScreenSaverController()
-    let battery = BatteryMonitor()
+    let battery: any BatteryReading
     let triggers = AppTriggerMonitor()
     let claude: any ClaudeActivity
 
@@ -78,9 +78,14 @@ final class WakeController {
     @ObservationIgnored private var observers: [AnyObject] = []
     @ObservationIgnored private var wakeToken: NSObjectProtocol?
 
-    init(preferences: Preferences, claude: any ClaudeActivity = ClaudeActivityMonitor()) {
+    init(
+        preferences: Preferences,
+        claude: any ClaudeActivity = ClaudeActivityMonitor(),
+        battery: any BatteryReading = BatteryMonitor()
+    ) {
         self.preferences = preferences
         self.claude = claude
+        self.battery = battery
         systemScreenSaverDelay = ScreenSaverController.systemDelay()
         batteryWasLow = isBatteryLow
         triggers.watched = preferences.triggerApps
@@ -103,6 +108,13 @@ final class WakeController {
             },
             Observer({ [battery] in battery.status }) { [weak self] _ in
                 self?.batteryChanged()
+            },
+            // Con la batería ya bien (cargador conectado, otro umbral o pausa desactivada),
+            // se reevalúa a Claude: si sigue trabajando, se pregunta o se activa ahora.
+            Observer({ [weak self] in self?.isBatteryLow ?? false }) { [weak self] low in
+                guard let self, !low, let source = claude.working else { return }
+                claudeIsWorking(source)
+                applyPower()
             },
             Observer({ [preferences] in preferences.lowBatteryEnabled }) { [battery] enabled in
                 battery.isMonitoring = enabled
@@ -154,9 +166,11 @@ final class WakeController {
         return hold.source == .app ? "Claude" : "Claude Code"
     }
 
-    /// Claude trabaja, Latte está apagado y aún no hemos tenido respuesta.
+    /// Claude trabaja, Latte está apagado y aún no hemos tenido respuesta. Con batería baja
+    /// no se pregunta: aceptar no activaría Latte. Se preguntará al recuperar la alimentación.
     var claudeNeedsAnswer: Bool {
         preferences.claudeWatch && claude.isWorking && claudeHold == nil && !claudeDeclined && !isActive
+            && !isBatteryLow
     }
 
     /// Fin que se muestra: el de la sesión manual o, sin ella, el margen tras Claude.
@@ -306,20 +320,7 @@ final class WakeController {
     private func claudeWorkingChanged(_ source: ClaudeActivityMonitor.Source?) {
         now = Date()
         if let source {
-            // Un aviso tardío del monitor tras desactivar la detección no cuenta.
-            guard preferences.claudeWatch else { return }
-            if claudeHold != nil {
-                claudeHold?.graceEnd = nil
-                claudeHold?.sawWork = true
-                claudeHold?.source = source
-            } else if preferences.claudeWatch, !claudeDeclined, !isBatteryLow {
-                if preferences.claudeAutoStart {
-                    claudeHold = ClaudeHold(graceEnd: nil, sawWork: true, source: source)
-                } else if !isActive, !claudeAsked {
-                    claudeAsked = true
-                    onClaudeNeedsAnswer?()
-                }
-            }
+            claudeIsWorking(source)
         } else {
             if claudeHold != nil, claudeHold?.graceEnd == nil {
                 claudeHold?.graceEnd = now.addingTimeInterval(Self.claudeGrace)
@@ -328,6 +329,24 @@ final class WakeController {
             claudeAsked = false
         }
         applyPower()
+    }
+
+    /// Claude trabaja: renueva la sesión por Claude o, si no hay, la activa o pregunta.
+    private func claudeIsWorking(_ source: ClaudeActivityMonitor.Source) {
+        // Un aviso tardío del monitor tras desactivar la detección no cuenta.
+        guard preferences.claudeWatch else { return }
+        if claudeHold != nil {
+            claudeHold?.graceEnd = nil
+            claudeHold?.sawWork = true
+            claudeHold?.source = source
+        } else if !claudeDeclined, !isBatteryLow {
+            if preferences.claudeAutoStart {
+                claudeHold = ClaudeHold(graceEnd: nil, sawWork: true, source: source)
+            } else if !isActive, !claudeAsked {
+                claudeAsked = true
+                onClaudeNeedsAnswer?()
+            }
+        }
     }
 
     /// Relee ajustes del sistema y batería (al abrir el panel, por ejemplo).
