@@ -3,6 +3,18 @@ import Darwin
 import Observation
 import OSLog
 
+/// Lo que `WakeController` necesita saber de la actividad de Claude (simulable en pruebas).
+protocol ClaudeActivity: AnyObject {
+    /// Qué Claude está trabajando ahora mismo (`nil` = ninguno).
+    var working: ClaudeActivityMonitor.Source? { get }
+    /// Sondear la actividad. Al desactivarlo, `working` pasa a `nil`.
+    var isMonitoring: Bool { get set }
+}
+
+extension ClaudeActivity {
+    var isWorking: Bool { working != nil }
+}
+
 /// Detecta si Claude está **trabajando** (no solo abierto), sin permisos especiales.
 ///
 /// **Claude Code** (terminal, IDE o la pestaña Code de la app) se reconoce por la ruta
@@ -23,7 +35,7 @@ import OSLog
 /// Para evitar falsos positivos hacen falta varias muestras seguidas para empezar y
 /// para terminar. Solo sondea mientras `isMonitoring` está activado.
 @Observable
-final class ClaudeActivityMonitor {
+final class ClaudeActivityMonitor: ClaudeActivity {
     nonisolated enum Source: Equatable, Sendable {
         case code
         case app
@@ -31,9 +43,6 @@ final class ClaudeActivityMonitor {
 
     /// Qué Claude está trabajando ahora mismo (`nil` = ninguno).
     private(set) var working: Source?
-
-    var isWorking: Bool { working != nil }
-
 
     var isMonitoring = false {
         didSet {

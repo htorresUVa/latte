@@ -36,7 +36,7 @@ final class WakeController {
     let screenSaver = ScreenSaverController()
     let battery = BatteryMonitor()
     let triggers = AppTriggerMonitor()
-    let claude = ClaudeActivityMonitor()
+    let claude: any ClaudeActivity
 
     /// Sesión manual en curso.
     private(set) var session: Session?
@@ -78,8 +78,9 @@ final class WakeController {
     @ObservationIgnored private var observers: [AnyObject] = []
     @ObservationIgnored private var wakeToken: NSObjectProtocol?
 
-    init(preferences: Preferences) {
+    init(preferences: Preferences, claude: any ClaudeActivity = ClaudeActivityMonitor()) {
         self.preferences = preferences
+        self.claude = claude
         systemScreenSaverDelay = ScreenSaverController.systemDelay()
         batteryWasLow = isBatteryLow
         triggers.watched = preferences.triggerApps
@@ -93,12 +94,9 @@ final class WakeController {
                 suppressedTriggers.formIntersection(ids)
                 applyPower()
             },
-            // Se vigila con la detección activada o mientras se espera a que Claude termine.
-            Observer({ [weak self] in
-                guard let self else { return false }
-                return preferences.claudeWatch || claudeHold != nil
-            }) { [claude] monitoring in
-                claude.isMonitoring = monitoring
+            // Solo se vigila con la detección activada.
+            Observer({ [preferences] in preferences.claudeWatch }) { [weak self] watch in
+                self?.claudeWatchChanged(watch)
             },
             Observer({ [claude] in claude.working }) { [weak self] source in
                 self?.claudeWorkingChanged(source)
@@ -291,9 +289,25 @@ final class WakeController {
         claudeDeclined = true
     }
 
+    /// Al desactivar la detección deja de sondear y, si Latte seguía activo por Claude,
+    /// solo queda el margen con un fin fijo: ningún trabajo posterior lo renueva.
+    private func claudeWatchChanged(_ watch: Bool) {
+        claude.isMonitoring = watch
+        guard !watch else { return }
+        now = Date()
+        if claudeHold != nil, claudeHold?.graceEnd == nil {
+            claudeHold?.graceEnd = now.addingTimeInterval(Self.claudeGrace)
+        }
+        claudeDeclined = false
+        claudeAsked = false
+        applyPower()
+    }
+
     private func claudeWorkingChanged(_ source: ClaudeActivityMonitor.Source?) {
         now = Date()
         if let source {
+            // Un aviso tardío del monitor tras desactivar la detección no cuenta.
+            guard preferences.claudeWatch else { return }
             if claudeHold != nil {
                 claudeHold?.graceEnd = nil
                 claudeHold?.sawWork = true
