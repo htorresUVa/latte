@@ -27,6 +27,13 @@ final class WakeController {
         var source: ClaudeActivityMonitor.Source = .code
     }
 
+    /// «No» a un Claude concreto (apagar Latte o «Ahora no» mientras trabaja). Caduca para
+    /// que varias sesiones encadenadas no lo dejen en pie para siempre.
+    struct ClaudeDecline: Equatable {
+        var source: ClaudeActivityMonitor.Source
+        var until: Date
+    }
+
     enum EndReason {
         case expired
         case lowBattery(Int)
@@ -50,8 +57,8 @@ final class WakeController {
     private(set) var systemScreenSaverDelay: Int?
     /// Mantener despierto mientras Claude trabaja (y el margen al terminar).
     private(set) var claudeHold: ClaudeHold?
-    /// El usuario ha dicho que no (o ha apagado Latte) durante este trabajo de Claude.
-    private(set) var claudeDeclined = false
+    /// El usuario ha dicho que no (o ha apagado Latte) mientras trabajaba este Claude.
+    private(set) var claudeDeclined: ClaudeDecline?
 
     /// Pregunta abierta sobre Claude (panel y notificación). Cada vez que la pregunta pasa
     /// a estar pendiente tiene un identificador nuevo: una respuesta a otra anterior no vale.
@@ -178,8 +185,14 @@ final class WakeController {
     /// Claude trabaja, Latte está apagado y el usuario no ha dicho que no. Con batería baja
     /// no cuenta: activar Latte no tendría efecto. Contará al recuperar la alimentación.
     private var claudeIsUnattended: Bool {
-        preferences.claudeWatch && claude.isWorking && claudeHold == nil && !claudeDeclined && !isActive
+        preferences.claudeWatch && claude.isWorking && claudeHold == nil && !isClaudeDeclined && !isActive
             && !isBatteryLow
+    }
+
+    /// El «no» sigue en pie: es para el Claude que trabaja ahora y no ha caducado.
+    private var isClaudeDeclined: Bool {
+        guard let decline = claudeDeclined, let working = claude.working else { return false }
+        return decline.source == working && now < decline.until
     }
 
     /// Fin que se muestra: el de la sesión manual o, sin ella, el margen tras Claude.
@@ -265,8 +278,9 @@ final class WakeController {
 
     func deactivate() {
         session = nil
-        // Si Claude sigue trabajando, no volvemos a preguntar hasta que termine.
-        claudeDeclined = claude.isWorking
+        // Si Claude sigue trabajando, no volvemos a preguntar por él hasta que termine
+        // (o caduque el «no»).
+        declineClaude()
         claudeHold = nil
         // Si había apps disparadoras abiertas, respetamos la decisión hasta que se cierren.
         suppressedTriggers.formUnion(triggers.running.map(\.bundleID))
@@ -302,7 +316,7 @@ final class WakeController {
             sawWork: working != nil,
             source: working ?? .code
         )
-        claudeDeclined = false
+        claudeDeclined = nil
         pausedForBattery = false
         applyPower()
     }
@@ -314,9 +328,14 @@ final class WakeController {
         keepAwakeForClaude()
     }
 
-    /// «Ahora no»: no volver a preguntar hasta que Claude termine.
+    /// «Ahora no»: no volver a preguntar por el Claude que trabaja ahora hasta que termine,
+    /// como mucho durante el margen. Otro Claude que empiece sí se pregunta.
     func declineClaude() {
-        claudeDeclined = true
+        now = clock()
+        claudeDeclined = claude.working.map {
+            ClaudeDecline(source: $0, until: now.addingTimeInterval(Self.claudeGrace))
+        }
+        scheduleTick()
     }
 
     /// Al desactivar la detección deja de sondear y, si Latte seguía activo por Claude,
@@ -328,7 +347,7 @@ final class WakeController {
         if claudeHold != nil, claudeHold?.graceEnd == nil {
             claudeHold?.graceEnd = now.addingTimeInterval(Self.claudeGrace)
         }
-        claudeDeclined = false
+        claudeDeclined = nil
         applyPower()
     }
 
@@ -340,7 +359,7 @@ final class WakeController {
             if claudeHold != nil, claudeHold?.graceEnd == nil {
                 claudeHold?.graceEnd = now.addingTimeInterval(Self.claudeGrace)
             }
-            claudeDeclined = false
+            claudeDeclined = nil
         }
         applyPower()
     }
@@ -460,8 +479,12 @@ final class WakeController {
     }
 
     private func nextTickInterval() -> TimeInterval? {
-        guard isActive else { return nil }
         var next = TimeInterval.infinity
+        // Al caducar el «no» hay que volver a mirar a Claude, aunque Latte esté apagado.
+        if let until = claudeDeclined?.until {
+            next = max(0, until.timeIntervalSince(clock())) + 0.05
+        }
+        guard isActive else { return next.isFinite ? next : nil }
 
         if showsLiveClock { next = 1 }
 
@@ -499,6 +522,7 @@ final class WakeController {
     /// Lo llama el temporizador al llegar la hora prevista; las pruebas, tras avanzar el reloj.
     func tick() {
         now = clock()
+        if let decline = claudeDeclined, now >= decline.until { claudeDeclined = nil }
         var expired = false
         if let end = claudeHold?.graceEnd, now >= end {
             claudeHold = nil

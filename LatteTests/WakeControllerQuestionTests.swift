@@ -98,6 +98,54 @@ struct WakeControllerQuestionTests {
         #expect(ended == 0)
     }
 
+    // MARK: El «no»
+
+    @Test func notNowSilencesThatClaude() async {
+        let wake = makeWake()
+        await settle()
+        claude.working = .code
+        await settle()
+        wake.declineClaude()
+        await settle()
+        #expect(wake.claudeQuestion == nil)
+    }
+
+    /// Caso encontrado al probar: apagar Latte con Claude Code trabajando y que después
+    /// empiece la app de Claude sin que haya un momento sin ningún Claude.
+    @Test func declineDoesNotCoverAnotherClaude() async {
+        let wake = makeWake()
+        await settle()
+        claude.working = .code
+        await settle()
+        wake.start(minutes: 0)
+        wake.deactivate()
+        await settle()
+        #expect(wake.claudeQuestion == nil)
+
+        claude.working = .app
+        await settle()
+        #expect(wake.claudeQuestion != nil)
+    }
+
+    @Test func declineExpiresAfterTheGrace() async {
+        let wake = makeWake()
+        await settle()
+        claude.working = .code
+        await settle()
+        wake.declineClaude()
+        await settle()
+
+        clock.advance(minutes: 14)
+        wake.tick()
+        await settle()
+        #expect(wake.claudeQuestion == nil)
+
+        clock.advance(minutes: 2)
+        wake.tick()
+        await settle()
+        #expect(wake.claudeQuestion != nil)
+    }
+
     @Test func closesTheQuestionWhenClaudeFinishes() async {
         let wake = makeWake()
         await settle()
