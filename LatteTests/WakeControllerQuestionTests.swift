@@ -8,6 +8,7 @@ import Testing
 struct WakeControllerQuestionTests {
     let preferences: Preferences
     let claude = FakeClaudeActivity()
+    let clock = TestClock()
 
     init() {
         let defaults = UserDefaults(suiteName: "LatteTests.\(UUID().uuidString)")!
@@ -18,19 +19,23 @@ struct WakeControllerQuestionTests {
     }
 
     private func makeWake() -> WakeController {
-        WakeController(preferences: preferences, claude: claude, battery: FakeBattery(level: 100, onAC: true))
+        WakeController(
+            preferences: preferences, claude: claude, battery: FakeBattery(level: 100, onAC: true),
+            clock: { [clock] in clock.now }
+        )
     }
 
     private func settle() async {
         for _ in 0..<10 { await Task.yield() }
     }
 
-    /// Sesión manual que termina enseguida, para no esperar minutos.
+    /// Sesión manual de 15 minutos que termina adelantando el reloj, sin esperar.
     private func runShortSession(_ wake: WakeController) async throws {
-        wake.start(until: Date().addingTimeInterval(0.3))
+        wake.start(minutes: 15)
         await settle()
         #expect(wake.session != nil)
-        try await Task.sleep(for: .milliseconds(600))
+        clock.advance(minutes: 15)
+        wake.tick()
         await settle()
         #expect(wake.session == nil)
     }

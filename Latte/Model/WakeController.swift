@@ -64,10 +64,13 @@ final class WakeController {
     @ObservationIgnored var showsLiveClock = false {
         didSet {
             guard showsLiveClock != oldValue else { return }
-            now = Date()
+            now = clock()
             scheduleTick()
         }
     }
+
+    /// Hora actual. En pruebas se sustituye por un reloj que avanza a voluntad.
+    @ObservationIgnored private let clock: () -> Date
 
     @ObservationIgnored private var displayAssertion: PowerAssertion?
     @ObservationIgnored private var systemAssertion: PowerAssertion?
@@ -82,11 +85,14 @@ final class WakeController {
     init(
         preferences: Preferences,
         claude: any ClaudeActivity = ClaudeActivityMonitor(),
-        battery: any BatteryReading = BatteryMonitor()
+        battery: any BatteryReading = BatteryMonitor(),
+        clock: @escaping () -> Date = Date.init
     ) {
+        self.clock = clock
         self.preferences = preferences
         self.claude = claude
         self.battery = battery
+        now = clock()
         systemScreenSaverDelay = ScreenSaverController.systemDelay()
         batteryWasLow = isBatteryLow
         triggers.watched = preferences.triggerApps
@@ -236,7 +242,7 @@ final class WakeController {
     func start(minutes: Int) {
         preferences.lastDuration = minutes
         claudeHold = nil
-        now = Date()
+        now = clock()
         session = Session(
             start: now,
             end: minutes > 0 ? now.addingTimeInterval(TimeInterval(minutes * 60)) : nil,
@@ -249,7 +255,7 @@ final class WakeController {
     /// Activa hasta una hora concreta (si ya ha pasado hoy, mañana).
     func start(until date: Date) {
         claudeHold = nil
-        now = Date()
+        now = clock()
         var end = date
         while end <= now { end = end.addingTimeInterval(86_400) }
         session = Session(start: now, end: end, preset: nil)
@@ -269,13 +275,13 @@ final class WakeController {
 
     func extend(minutes: Int) {
         if session == nil, var hold = claudeHold, let end = hold.graceEnd {
-            hold.graceEnd = max(end, Date()).addingTimeInterval(TimeInterval(minutes * 60))
+            hold.graceEnd = max(end, clock()).addingTimeInterval(TimeInterval(minutes * 60))
             claudeHold = hold
             scheduleTick()
             return
         }
         guard var session, let end = session.end else { return }
-        session.end = max(end, Date()).addingTimeInterval(TimeInterval(minutes * 60))
+        session.end = max(end, clock()).addingTimeInterval(TimeInterval(minutes * 60))
         session.preset = nil
         self.session = session
         scheduleTick()
@@ -288,7 +294,7 @@ final class WakeController {
     /// Mantiene el Mac despierto hasta que Claude termine, más el margen. Si ahora no está
     /// trabajando, espera ese margen a que empiece. Sustituye a la sesión manual.
     func keepAwakeForClaude() {
-        now = Date()
+        now = clock()
         session = nil
         let working = claude.working
         claudeHold = ClaudeHold(
@@ -318,7 +324,7 @@ final class WakeController {
     private func claudeWatchChanged(_ watch: Bool) {
         claude.isMonitoring = watch
         guard !watch else { return }
-        now = Date()
+        now = clock()
         if claudeHold != nil, claudeHold?.graceEnd == nil {
             claudeHold?.graceEnd = now.addingTimeInterval(Self.claudeGrace)
         }
@@ -327,7 +333,7 @@ final class WakeController {
     }
 
     private func claudeWorkingChanged(_ source: ClaudeActivityMonitor.Source?) {
-        now = Date()
+        now = clock()
         if let source {
             claudeIsWorking(source)
         } else {
@@ -356,7 +362,7 @@ final class WakeController {
             return
         }
         if preferences.claudeAutoStart {
-            now = Date()
+            now = clock()
             claudeHold = ClaudeHold(graceEnd: nil, sawWork: true, source: claude.working ?? .code)
             applyPower()
         } else {
@@ -369,7 +375,7 @@ final class WakeController {
         systemScreenSaverDelay = ScreenSaverController.systemDelay()
         battery.refresh()
         triggers.refresh()
-        now = Date()
+        now = clock()
     }
 
     // MARK: - Energía
@@ -460,11 +466,11 @@ final class WakeController {
         if showsLiveClock { next = 1 }
 
         if let end = claudeHold?.graceEnd {
-            next = min(next, max(0, end.timeIntervalSinceNow) + 0.05)
+            next = min(next, max(0, end.timeIntervalSince(clock())) + 0.05)
         }
 
         if let end = displayedEnd?.end {
-            let remaining = max(0, end.timeIntervalSinceNow)
+            let remaining = max(0, end.timeIntervalSince(clock()))
             next = min(next, remaining + 0.05)
             if preferences.showTimeInMenuBar {
                 // `Format.compact` cambia al cruzar cada minuto (y cada segundo en el último).
@@ -490,8 +496,9 @@ final class WakeController {
         return next.isFinite ? next : nil
     }
 
-    private func tick() {
-        now = Date()
+    /// Lo llama el temporizador al llegar la hora prevista; las pruebas, tras avanzar el reloj.
+    func tick() {
+        now = clock()
         var expired = false
         if let end = claudeHold?.graceEnd, now >= end {
             claudeHold = nil
