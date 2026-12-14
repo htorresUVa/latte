@@ -291,7 +291,8 @@ private struct ProcessTable {
         pids.filter { pid in
             guard let name = names[pid] else { return false }
             if name == "node" || name == "bun" {
-                return ClaudeCodeProcess.isScript(arguments: Self.processArguments(of: pid).arguments)
+                guard let block = ProcessArguments.read(pid: pid) else { return false }
+                return ClaudeCodeProcess.isScript(arguments: ProcessArguments.arguments(in: block))
             }
             let isVersion = name.contains(".") && name.allSatisfy { $0.isNumber || $0 == "." }
             guard isVersion || name.lowercased().hasPrefix("claude") else { return false }
@@ -314,15 +315,16 @@ private struct ProcessTable {
         }
     }
 
-    /// Carpetas de configuración de esos procesos (`CLAUDE_CONFIG_DIR` o `~/.claude`).
+    /// Carpetas de configuración de esos procesos, ya confirmados como Claude Code
+    /// (`CLAUDE_CONFIG_DIR` o `~/.claude`).
     func configDirectories(of owners: [pid_t]) -> Set<String> {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var result: Set<String> = []
         for pid in owners {
-            let environment = Self.processArguments(of: pid).environment
-            if let custom = environment.first(where: { $0.hasPrefix("CLAUDE_CONFIG_DIR=") }) {
-                let value = String(custom.dropFirst("CLAUDE_CONFIG_DIR=".count))
-                result.insert((value as NSString).expandingTildeInPath)
+            let custom = ProcessArguments.read(pid: pid)
+                .flatMap { ProcessArguments.environmentValue("CLAUDE_CONFIG_DIR", in: $0) }
+            if let custom, !custom.isEmpty {
+                result.insert((custom as NSString).expandingTildeInPath)
             } else {
                 result.insert((home as NSString).appendingPathComponent(".claude"))
             }
@@ -366,21 +368,67 @@ private struct ProcessTable {
         mach_timebase_info(&info)
         return (UInt64(info.numer), UInt64(max(1, info.denom)))
     }()
+}
 
-    /// Argumentos y entorno de un proceso del mismo usuario (`KERN_PROCARGS2`).
-    static func processArguments(of pid: pid_t) -> (arguments: [String], environment: [String]) {
+/// Lee los argumentos y una variable de entorno de un proceso del mismo usuario
+/// (`KERN_PROCARGS2`). El bloque trae también el entorno completo, que puede contener
+/// credenciales: solo se convierte en texto lo que se busca, nunca el resto.
+///
+/// Formato: `argc` (Int32), ruta del ejecutable, ceros de relleno, `argv[argc]`,
+/// entorno y, tras un texto vacío, los parámetros de arranque de macOS.
+nonisolated enum ProcessArguments {
+    static func read(pid: pid_t) -> [UInt8]? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return ([], []) }
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return ([], []) }
-        let argc = Int(buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
-        // argc, ruta del ejecutable, relleno de ceros, argv[argc], entorno.
-        let strings = buffer[MemoryLayout<Int32>.size..<size]
-            .split(separator: 0)
-            .map { String(decoding: $0, as: UTF8.self) }
-        guard strings.count > 1 else { return ([], []) }
-        let rest = strings.dropFirst()
-        return (Array(rest.prefix(argc)), Array(rest.dropFirst(argc)))
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        var block = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &block, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        block.removeSubrange(size...)
+        return block
+    }
+
+    /// `argv`, con `argv[0]`. No llega a leer el entorno.
+    static func arguments(in block: [UInt8]) -> [String] {
+        guard let (argc, start) = header(of: block) else { return [] }
+        var result: [String] = []
+        var index = start
+        while result.count < argc, index < block.count {
+            let end = block[index...].firstIndex(of: 0) ?? block.count
+            result.append(String(decoding: block[index..<end], as: UTF8.self))
+            index = end + 1
+        }
+        return result
+    }
+
+    /// Valor de la variable `name`. Recorre el entorno como bytes y solo convierte ese valor.
+    static func environmentValue(_ name: String, in block: [UInt8]) -> String? {
+        guard let (argc, start) = header(of: block) else { return nil }
+        var index = start
+        for _ in 0..<argc {
+            guard index < block.count, let end = block[index...].firstIndex(of: 0) else { return nil }
+            index = end + 1
+        }
+        let prefix = Array("\(name)=".utf8)
+        while index < block.count {
+            let end = block[index...].firstIndex(of: 0) ?? block.count
+            // Un texto vacío cierra el entorno; lo que sigue son parámetros de macOS.
+            guard end > index else { return nil }
+            let entry = block[index..<end]
+            if entry.starts(with: prefix) {
+                return String(decoding: entry.dropFirst(prefix.count), as: UTF8.self)
+            }
+            index = end + 1
+        }
+        return nil
+    }
+
+    /// `argc` y dónde empieza `argv[0]` (tras la ruta del ejecutable y su relleno).
+    private static func header(of block: [UInt8]) -> (argc: Int, start: Int)? {
+        let size = MemoryLayout<Int32>.size
+        guard block.count > size else { return nil }
+        let argc = Int(block.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        guard argc >= 0, var index = block[size...].firstIndex(of: 0) else { return nil }
+        while index < block.count, block[index] == 0 { index += 1 }
+        return (argc, index)
     }
 }
