@@ -52,43 +52,35 @@ final class ClaudeActivityMonitor: ClaudeActivity {
         }
     }
 
-    static let desktopBundleID = "com.anthropic.claudefordesktop"
-
-    /// `log stream --level debug --predicate 'subsystem == "app.latte.Latte" && category == "claude"'`
-    private static let log = Logger(subsystem: "app.latte.Latte", category: "claude")
+    nonisolated static let desktopBundleID = "com.anthropic.claudefordesktop"
 
     /// Segundos entre muestras.
-    private static let interval: TimeInterval = 5
-    /// Muestras ocupadas seguidas para darlo por trabajando (≈10 s).
-    private static let startSamples = 2
-    /// Muestras en reposo seguidas para darlo por terminado (≈20 s): pausas entre pasos.
-    private static let stopSamples = 4
-    /// CPU (1 = un núcleo) de **una** sesión de Claude Code a partir de la cual está ocupada.
-    /// Medido: trabajando ~5 %; esperando al usuario 0–1,1 %. Se mira cada sesión por
-    /// separado: sumarlas haría que varias sesiones en reposo pareciesen una trabajando.
-    private static let codeBusyCPU = 0.03
+    nonisolated static let interval: TimeInterval = 5
     /// CPU de todos los procesos de la app de Claude a partir de la cual está generando.
     nonisolated static let appBusyCPU = 0.12
     /// Mirar la app (desplazarse, cambiar de chat) gasta tanta CPU como generar: para
     /// empezar a contar, el usuario debe llevar este tiempo sin tocar teclado ni ratón.
     /// Si lo está usando, el Mac no se dormirá de todos modos.
     nonisolated static let appUserIdle: TimeInterval = 15
-    /// Una escritura en el transcript más reciente que esto es trabajo en curso.
-    private static let transcriptFresh: TimeInterval = interval + 1
-    /// Actividad reciente que valida la CPU al empezar (el usuario envió algo).
-    private static let transcriptRecent: TimeInterval = 120
 
+    /// Las muestras recorren la tabla de procesos y las carpetas de transcripts: se toman
+    /// en una cola propia para que un disco lento no bloquee el panel ni la barra de menús.
+    @ObservationIgnored private let sampler: any ClaudeActivitySampling
+    @ObservationIgnored private let queue = DispatchQueue(label: "app.latte.claude-activity", qos: .utility)
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var cpuTimes: [pid_t: UInt64] = [:]
-    @ObservationIgnored private var lastSampleAt: UInt64 = 0
-    @ObservationIgnored private var code = Hysteresis()
-    @ObservationIgnored private var app = Hysteresis()
-    @ObservationIgnored private let transcripts = TranscriptWatcher()
+    /// Muestra en curso: si la anterior aún no ha terminado, se salta el turno.
+    @ObservationIgnored private var sampling = false
+    /// Cambia al parar: descarta el resultado de una muestra que termine después.
+    @ObservationIgnored private var generation = 0
+
+    init(sampler: any ClaudeActivitySampling = ClaudeActivitySampler()) {
+        self.sampler = sampler
+    }
 
     private func start() {
-        sample()
+        requestSample()
         let timer = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sample() }
+            MainActor.assumeIsolated { self?.requestSample() }
         }
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
@@ -98,15 +90,81 @@ final class ClaudeActivityMonitor: ClaudeActivity {
     private func stop() {
         timer?.invalidate()
         timer = nil
+        generation += 1
+        sampling = false
+        queue.async { [sampler] in sampler.reset() }
+        if working != nil { working = nil }
+    }
+
+    private func requestSample() {
+        guard !sampling else { return }
+        sampling = true
+        let generation = generation
+        // AppKit se consulta aquí, en el hilo principal; el resto, en la cola.
+        let desktopAppPrefix = Self.desktopAppPrefix()
+        queue.async { [sampler, weak self] in
+            let result = sampler.sample(desktopAppPrefix: desktopAppPrefix)
+            Task { @MainActor [weak self] in
+                guard let self, generation == self.generation else { return }
+                sampling = false
+                if result != working { working = result }
+            }
+        }
+    }
+
+    /// Ruta (con `/` final) de la app de Claude si está abierta.
+    private static func desktopAppPrefix() -> String? {
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: desktopBundleID).isEmpty,
+              let bundle = NSWorkspace.shared.urlForApplication(withBundleIdentifier: desktopBundleID)
+        else { return nil }
+        return bundle.path + "/"
+    }
+}
+
+/// Toma una muestra de la actividad de Claude. Se llama siempre desde la misma cola,
+/// nunca desde el hilo principal (simulable en pruebas).
+nonisolated protocol ClaudeActivitySampling: Sendable {
+    /// `desktopAppPrefix`: ruta de la app de Claude si está abierta.
+    func sample(desktopAppPrefix: String?) -> ClaudeActivityMonitor.Source?
+    func reset()
+}
+
+/// Muestreo real: procesos, CPU, `caffeinate` y transcripts. Guarda estado entre muestras
+/// (tiempos de CPU, histéresis), así que solo debe usarse desde una única cola.
+nonisolated final class ClaudeActivitySampler: ClaudeActivitySampling, @unchecked Sendable {
+    /// `log stream --level debug --predicate 'subsystem == "app.latte.Latte" && category == "claude"'`
+    private static let log = Logger(subsystem: "app.latte.Latte", category: "claude")
+
+    /// Muestras ocupadas seguidas para darlo por trabajando (≈10 s).
+    private static let startSamples = 2
+    /// Muestras en reposo seguidas para darlo por terminado (≈20 s): pausas entre pasos.
+    private static let stopSamples = 4
+    /// CPU (1 = un núcleo) de **una** sesión de Claude Code a partir de la cual está ocupada.
+    /// Medido: trabajando ~5 %; esperando al usuario 0–1,1 %. Se mira cada sesión por
+    /// separado: sumarlas haría que varias sesiones en reposo pareciesen una trabajando.
+    private static let codeBusyCPU = 0.03
+    /// Una escritura en el transcript más reciente que esto es trabajo en curso.
+    private static let transcriptFresh: TimeInterval = ClaudeActivityMonitor.interval + 1
+    /// Actividad reciente que valida la CPU al empezar (el usuario envió algo).
+    private static let transcriptRecent: TimeInterval = 120
+
+    private var cpuTimes: [pid_t: UInt64] = [:]
+    private var lastSampleAt: UInt64 = 0
+    private var code = Hysteresis()
+    private var app = Hysteresis()
+    private let transcripts = TranscriptWatcher()
+
+    init() {}
+
+    func reset() {
         cpuTimes = [:]
         lastSampleAt = 0
         code = Hysteresis()
         app = Hysteresis()
         transcripts.reset()
-        if working != nil { working = nil }
     }
 
-    private func sample() {
+    func sample(desktopAppPrefix: String?) -> ClaudeActivityMonitor.Source? {
         let table = ProcessTable.snapshot()
         let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let elapsed = lastSampleAt == 0 ? 0 : now - lastSampleAt
@@ -142,7 +200,7 @@ final class ClaudeActivityMonitor: ClaudeActivity {
         }
 
         // App de Claude (sus procesos, sin contar el Claude Code que lleve dentro)
-        let appPIDs = table.desktopAppPIDs(excluding: Set(codePIDs))
+        let appPIDs = desktopAppPrefix.map { table.pids(under: $0, excluding: Set(codePIDs)) } ?? []
         let appOn: Bool
         if appPIDs.isEmpty {
             app = Hysteresis()
@@ -151,14 +209,13 @@ final class ClaudeActivityMonitor: ClaudeActivity {
             // La app es un único programa repartido en varios procesos: aquí sí se suman.
             let appUsage = usages(appPIDs).reduce(0, +)
             let userIdle = ScreenSaverController.userIdleTime()
-            let busy = Self.appIsBusy(cpu: appUsage, userIdle: userIdle, alreadyOn: app.isOn)
+            let busy = ClaudeActivityMonitor.appIsBusy(cpu: appUsage, userIdle: userIdle, alreadyOn: app.isOn)
             Self.log.debug("app pids=\(appPIDs.count) cpu=\(appUsage * 100, format: .fixed(precision: 1))% idle=\(userIdle, format: .fixed(precision: 0))s busy=\(busy)")
             appOn = app.feed(busy, start: Self.startSamples, stop: Self.stopSamples)
         }
 
         cpuTimes = newTimes
-        let current: Source? = codeOn ? .code : (appOn ? .app : nil)
-        if current != working { working = current }
+        return codeOn ? .code : (appOn ? .app : nil)
     }
 }
 
@@ -171,7 +228,7 @@ extension ClaudeActivityMonitor {
 }
 
 /// Encendido tras `start` muestras ocupadas seguidas; apagado tras `stop` en reposo.
-private struct Hysteresis {
+nonisolated private struct Hysteresis {
     private(set) var isOn = false
     private var busy = 0
     private var idle = 0
@@ -192,7 +249,7 @@ private struct Hysteresis {
 
 /// Vigila cuándo se escribió por última vez algún transcript de Claude Code.
 /// Repasa las carpetas entera cada 30 s y, entre medias, solo los archivos recientes.
-private final class TranscriptWatcher {
+nonisolated private final class TranscriptWatcher {
     private var directories: Set<String> = []
     private var hot: [String] = []
     private var lastScan = Date.distantPast
@@ -278,7 +335,7 @@ nonisolated enum ClaudeCodeProcess {
 }
 
 /// Foto de la tabla de procesos.
-private struct ProcessTable {
+nonisolated private struct ProcessTable {
     let pids: [pid_t]
     private var names: [pid_t: String] = [:]
     private var parents: [pid_t: pid_t] = [:]
@@ -357,12 +414,9 @@ private struct ProcessTable {
 
     // MARK: App de Claude
 
-    func desktopAppPIDs(excluding excluded: Set<pid_t>) -> [pid_t] {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: ClaudeActivityMonitor.desktopBundleID).isEmpty,
-              let bundle = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ClaudeActivityMonitor.desktopBundleID)
-        else { return [] }
-        let prefix = bundle.path + "/"
-        return pids.filter { !excluded.contains($0) && Self.path(of: $0)?.hasPrefix(prefix) == true }
+    /// Procesos cuyo ejecutable está dentro de `prefix` (la app de Claude).
+    func pids(under prefix: String, excluding excluded: Set<pid_t>) -> [pid_t] {
+        pids.filter { !excluded.contains($0) && Self.path(of: $0)?.hasPrefix(prefix) == true }
     }
 
     // MARK: Utilidades
