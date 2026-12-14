@@ -234,6 +234,16 @@
         }
       }
     },
+    "Claude detection off · until %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detección de Claude desactivada · hasta las %@"
+          }
+        }
+      }
+    },
     "Claude finished · until %@" : {
       "localizations" : {
         "es" : {

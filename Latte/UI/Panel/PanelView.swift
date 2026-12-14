@@ -134,7 +134,10 @@ private struct SessionDetail: View {
             } else if wake.isClaudeHolding, let hold = wake.claudeHold, let end = hold.graceEnd {
                 HStack(spacing: 10) {
                     Group {
-                        if hold.sawWork {
+                        if !wake.preferences.claudeWatch {
+                            // Detección apagada: no sabemos si Claude ha terminado.
+                            Label("Claude detection off · until \(end.formatted(date: .omitted, time: .shortened))", systemImage: "sparkle")
+                        } else if hold.sawWork {
                             Label("Claude finished · until \(end.formatted(date: .omitted, time: .shortened))", systemImage: "sparkle")
                         } else {
                             Label("Waiting for Claude · until \(end.formatted(date: .omitted, time: .shortened))", systemImage: "sparkle")
