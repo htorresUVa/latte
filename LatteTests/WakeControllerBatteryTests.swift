@@ -25,10 +25,6 @@ struct WakeControllerBatteryTests {
     let claude = FakeClaudeActivity()
     let battery = FakeBattery(level: 10, onAC: false)
     let wake: WakeController
-    /// Veces que se ha pedido la notificación de «¿Mantener despierto?».
-    private let asked = Counter()
-
-    final class Counter { var value = 0 }
 
     init() {
         let defaults = UserDefaults(suiteName: "LatteTests.\(UUID().uuidString)")!
@@ -37,7 +33,6 @@ struct WakeControllerBatteryTests {
         preferences.lowBatteryThreshold = 20
         preferences.claudeWatch = true
         wake = WakeController(preferences: preferences, claude: claude, battery: battery)
-        wake.onClaudeNeedsAnswer = { [asked] in asked.value += 1 }
     }
 
     private func settle() async {
@@ -52,8 +47,7 @@ struct WakeControllerBatteryTests {
         claude.working = .code
         await settle()
         #expect(wake.isBatteryLow)
-        #expect(!wake.claudeNeedsAnswer)
-        #expect(asked.value == 0)
+        #expect(wake.claudeQuestion == nil)
     }
 
     @Test func pluggingInAsksIfClaudeIsStillWorking() async {
@@ -63,8 +57,7 @@ struct WakeControllerBatteryTests {
         await settle()
         battery.plugIn()
         await settle()
-        #expect(wake.claudeNeedsAnswer)
-        #expect(asked.value == 1)
+        #expect(wake.claudeQuestion != nil)
     }
 
     @Test func pluggingInAfterClaudeFinishedDoesNotAsk() async {
@@ -76,8 +69,7 @@ struct WakeControllerBatteryTests {
         await settle()
         battery.plugIn()
         await settle()
-        #expect(!wake.claudeNeedsAnswer)
-        #expect(asked.value == 0)
+        #expect(wake.claudeQuestion == nil)
     }
 
     // MARK: Automático

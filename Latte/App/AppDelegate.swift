@@ -19,12 +19,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         })
 
         wake.onSessionEnded = { [weak self] reason in self?.sessionEnded(reason) }
-        wake.onClaudeNeedsAnswer = { Notifier.shared.askAboutClaude() }
-        Notifier.shared.onKeepAwakeForClaude = { [weak self] in self?.wake.keepAwakeForClaude() }
+        Notifier.shared.onKeepAwakeForClaude = { [weak self] question in
+            self?.wake.answerClaudeQuestion(question)
+        }
         Notifier.shared.onOpenClaudeQuestion = { [weak self] in self?.statusBar?.showPanel() }
-        // Si ya se ha respondido (desde el panel, o Claude ha terminado), el aviso sobra.
-        observers.append(Observer({ [wake] in wake.claudeNeedsAnswer }) { needsAnswer in
-            if !needsAnswer { Notifier.shared.withdrawClaudeQuestion() }
+        // Un aviso por cada pregunta nueva; si ya no está abierta (respondida desde el panel,
+        // Claude ha terminado…), el aviso sobra.
+        observers.append(Observer({ [wake] in wake.claudeQuestion }) { question in
+            if let question {
+                Notifier.shared.askAboutClaude(question)
+            } else {
+                Notifier.shared.withdrawClaudeQuestion()
+            }
         })
 
         if preferences.activateOnLaunch {

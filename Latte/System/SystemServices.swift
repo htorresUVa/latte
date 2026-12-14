@@ -44,15 +44,17 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     nonisolated private static let claudeCategory = "claude"
     nonisolated private static let claudeRequest = "claude-working"
     nonisolated private static let keepAwakeAction = "keep-awake"
+    nonisolated private static let questionKey = "question"
 
-    /// Se pulsó «Mantener despierto» en el aviso de Claude.
-    var onKeepAwakeForClaude: (() -> Void)?
+    /// Se pulsó «Mantener despierto» en el aviso de Claude (con el identificador de su pregunta).
+    var onKeepAwakeForClaude: ((UUID) -> Void)?
     /// Se pulsó el cuerpo del aviso de Claude.
     var onOpenClaudeQuestion: (() -> Void)?
 
     /// Pregunta si mantener despierto el Mac mientras Claude trabaja.
-    func askAboutClaude() {
+    func askAboutClaude(_ question: UUID) {
         let content = UNMutableNotificationContent()
+        content.userInfo = [Self.questionKey: question.uuidString]
         content.title = String(localized: "Claude is working")
         content.body = String(localized: "Keep your Mac awake until it finishes, plus \(Preferences.claudeGraceMinutes) minutes?")
         content.categoryIdentifier = Self.claudeCategory
@@ -86,11 +88,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        guard response.notification.request.content.categoryIdentifier == Self.claudeCategory else { return }
+        let content = response.notification.request.content
+        guard content.categoryIdentifier == Self.claudeCategory else { return }
         let action = response.actionIdentifier
+        let question = (content.userInfo[Self.questionKey] as? String).flatMap(UUID.init(uuidString:))
         await MainActor.run {
             switch action {
-            case Self.keepAwakeAction: onKeepAwakeForClaude?()
+            case Self.keepAwakeAction: if let question { onKeepAwakeForClaude?(question) }
             case UNNotificationDefaultActionIdentifier: onOpenClaudeQuestion?()
             default: break
             }

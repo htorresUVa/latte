@@ -53,10 +53,11 @@ final class WakeController {
     /// El usuario ha dicho que no (o ha apagado Latte) durante este trabajo de Claude.
     private(set) var claudeDeclined = false
 
+    /// Pregunta abierta sobre Claude (panel y notificación). Cada vez que la pregunta pasa
+    /// a estar pendiente tiene un identificador nuevo: una respuesta a otra anterior no vale.
+    private(set) var claudeQuestion: UUID?
+
     @ObservationIgnored var onSessionEnded: ((EndReason) -> Void)?
-    /// Claude ha empezado a trabajar y Latte está apagado: hay que preguntar.
-    @ObservationIgnored var onClaudeNeedsAnswer: (() -> Void)?
-    @ObservationIgnored private var claudeAsked = false
 
     /// Hay una cuenta atrás en pantalla (el panel abierto): el reloj avanza cada segundo.
     /// Con el panel cerrado Latte solo se despierta cuando algo cambia de verdad.
@@ -109,12 +110,11 @@ final class WakeController {
             Observer({ [battery] in battery.status }) { [weak self] _ in
                 self?.batteryChanged()
             },
-            // Con la batería ya bien (cargador conectado, otro umbral o pausa desactivada),
-            // se reevalúa a Claude: si sigue trabajando, se pregunta o se activa ahora.
-            Observer({ [weak self] in self?.isBatteryLow ?? false }) { [weak self] low in
-                guard let self, !low, let source = claude.working else { return }
-                claudeIsWorking(source)
-                applyPower()
+            // Se decide por lo que pasa a estar pendiente, no por cuándo empieza Claude:
+            // también al arrancar con Claude ya trabajando, al expirar una sesión manual
+            // o al recuperar la alimentación.
+            Observer({ [weak self] in self?.claudeIsUnattended ?? false }) { [weak self] unattended in
+                self?.claudeUnattendedChanged(unattended)
             },
             Observer({ [preferences] in preferences.lowBatteryEnabled }) { [battery] enabled in
                 battery.isMonitoring = enabled
@@ -166,9 +166,12 @@ final class WakeController {
         return hold.source == .app ? "Claude" : "Claude Code"
     }
 
-    /// Claude trabaja, Latte está apagado y aún no hemos tenido respuesta. Con batería baja
-    /// no se pregunta: aceptar no activaría Latte. Se preguntará al recuperar la alimentación.
-    var claudeNeedsAnswer: Bool {
+    /// Hay una pregunta abierta sobre Claude.
+    var claudeNeedsAnswer: Bool { claudeQuestion != nil }
+
+    /// Claude trabaja, Latte está apagado y el usuario no ha dicho que no. Con batería baja
+    /// no cuenta: activar Latte no tendría efecto. Contará al recuperar la alimentación.
+    private var claudeIsUnattended: Bool {
         preferences.claudeWatch && claude.isWorking && claudeHold == nil && !claudeDeclined && !isActive
             && !isBatteryLow
     }
@@ -298,6 +301,13 @@ final class WakeController {
         applyPower()
     }
 
+    /// Respuesta «Mantener despierto» desde la notificación: solo si su pregunta sigue abierta.
+    /// Así una respuesta tardía no sustituye una sesión iniciada después.
+    func answerClaudeQuestion(_ question: UUID) {
+        guard question == claudeQuestion else { return }
+        keepAwakeForClaude()
+    }
+
     /// «Ahora no»: no volver a preguntar hasta que Claude termine.
     func declineClaude() {
         claudeDeclined = true
@@ -313,7 +323,6 @@ final class WakeController {
             claudeHold?.graceEnd = now.addingTimeInterval(Self.claudeGrace)
         }
         claudeDeclined = false
-        claudeAsked = false
         applyPower()
     }
 
@@ -326,26 +335,32 @@ final class WakeController {
                 claudeHold?.graceEnd = now.addingTimeInterval(Self.claudeGrace)
             }
             claudeDeclined = false
-            claudeAsked = false
         }
         applyPower()
     }
 
-    /// Claude trabaja: renueva la sesión por Claude o, si no hay, la activa o pregunta.
+    /// Claude trabaja: si Latte ya estaba activo por él, deja de contar el margen.
     private func claudeIsWorking(_ source: ClaudeActivityMonitor.Source) {
         // Un aviso tardío del monitor tras desactivar la detección no cuenta.
-        guard preferences.claudeWatch else { return }
-        if claudeHold != nil {
-            claudeHold?.graceEnd = nil
-            claudeHold?.sawWork = true
-            claudeHold?.source = source
-        } else if !claudeDeclined, !isBatteryLow {
-            if preferences.claudeAutoStart {
-                claudeHold = ClaudeHold(graceEnd: nil, sawWork: true, source: source)
-            } else if !isActive, !claudeAsked {
-                claudeAsked = true
-                onClaudeNeedsAnswer?()
-            }
+        guard preferences.claudeWatch, claudeHold != nil else { return }
+        claudeHold?.graceEnd = nil
+        claudeHold?.sawWork = true
+        claudeHold?.source = source
+    }
+
+    /// Claude ha pasado a trabajar sin que Latte esté activo: en automático se activa;
+    /// si no, se abre una pregunta nueva. Al dejar de estarlo, la pregunta se cierra.
+    private func claudeUnattendedChanged(_ unattended: Bool) {
+        guard unattended else {
+            claudeQuestion = nil
+            return
+        }
+        if preferences.claudeAutoStart {
+            now = Date()
+            claudeHold = ClaudeHold(graceEnd: nil, sawWork: true, source: claude.working ?? .code)
+            applyPower()
+        } else {
+            claudeQuestion = UUID()
         }
     }
 
@@ -487,6 +502,11 @@ final class WakeController {
             expired = true
         }
         if expired {
+            // En automático, si Claude sigue trabajando, Latte pasa a estar activo por él
+            // ahora mismo: así no se avisa de que el Mac puede dormir para reactivarse después.
+            if claudeIsUnattended, preferences.claudeAutoStart {
+                claudeUnattendedChanged(true)
+            }
             applyPower()
             // Solo avisamos si de verdad el Mac ya puede dormir.
             if !isActive { onSessionEnded?(.expired) }
