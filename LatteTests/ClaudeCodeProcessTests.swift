@@ -69,6 +69,27 @@ struct ClaudeCodeProcessTests {
         #expect(!ClaudeCodeProcess.isExecutable(path: "/usr/local/bin/claude-helper"))
         #expect(!ClaudeCodeProcess.isExecutable(path: "/tmp/claude.exe"))
     }
+
+    // MARK: Comandos de la herramienta Bash
+
+    @Test func backgroundCommandShellCounts() {
+        let arguments = [
+            "/bin/zsh", "-c",
+            "source /Users/me/.claude/shell-snapshots/snapshot-zsh-1797379162382-xy43hn.sh 2>/dev/null || true && eval 'python script.py'",
+        ]
+        #expect(ClaudeCodeProcess.isToolShell(arguments: arguments))
+        #expect(ClaudeCodeProcess.isToolShell(arguments: ["bash", "-c", "source /tmp/c/shell-snapshots/snapshot-bash-1.sh && ls"]))
+    }
+
+    /// Shell que Claude Code deja abierto vigilando git con la sesión en reposo.
+    @Test func gitWatcherShellDoesNotCount() {
+        let arguments = ["/bin/sh", "-c", "exec 3<&0; \"$@\" & watcher=$!; wait $watcher", "sh", "/usr/bin/git", "for-each-ref"]
+        #expect(!ClaudeCodeProcess.isToolShell(arguments: arguments))
+    }
+
+    @Test func nonShellMentioningASnapshotDoesNotCount() {
+        #expect(!ClaudeCodeProcess.isToolShell(arguments: ["cat", "/x/shell-snapshots/snapshot-zsh-1.sh"]))
+    }
 }
 
 /// La app de Claude gasta la misma CPU al mirarla que al generar: solo cuenta sin uso.
