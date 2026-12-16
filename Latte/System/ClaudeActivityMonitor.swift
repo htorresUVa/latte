@@ -28,6 +28,9 @@ extension ClaudeActivity {
 /// - Gasta CPU: en el terminal anima el indicador mientras trabaja (~5 %); esperando
 ///   al usuario está a 0 %. Para empezar exige además actividad reciente en el transcript,
 ///   así escribir un mensaje largo no cuenta como trabajo.
+/// - Ejecuta un comando: la herramienta Bash lanza cada comando en un shell hijo que carga
+///   su instantánea del entorno (`…/shell-snapshots/snapshot-….sh`). Cubre las tareas en
+///   segundo plano, durante las que Claude Code espera sin `caffeinate`, CPU ni transcript.
 ///
 /// **App de Claude** (chat): mientras genera una respuesta sus procesos gastan CPU de
 /// forma sostenida; abierta y en reposo, casi nada. Usarla (desplazarse, cambiar de chat)
@@ -189,13 +192,14 @@ nonisolated final class ClaudeActivitySampler: ClaudeActivitySampling, @unchecke
             codeOn = false
         } else {
             let caffeinated = table.hasCaffeinate(under: Set(codePIDs))
+            let runningCommand = !caffeinated && table.hasToolShell(under: Set(codePIDs))
             let busyCPU = usages(codePIDs).contains { $0 >= Self.codeBusyCPU }
             let sinceWrite = caffeinated ? nil : transcripts.secondsSinceLastWrite(in: table.configDirectories(of: codePIDs))
             let fresh = sinceWrite.map { $0 <= Self.transcriptFresh } ?? false
             // Sin transcripts que mirar (ruta desconocida), la CPU basta.
             let cpuCounts = code.isOn || sinceWrite.map { $0 <= Self.transcriptRecent } ?? true
-            let busy = caffeinated || fresh || (busyCPU && cpuCounts)
-            Self.log.debug("code pids=\(codePIDs.count) caffeinate=\(caffeinated) cpu=\(busyCPU) sinceWrite=\(sinceWrite ?? -1, format: .fixed(precision: 0)) busy=\(busy)")
+            let busy = caffeinated || runningCommand || fresh || (busyCPU && cpuCounts)
+            Self.log.debug("code pids=\(codePIDs.count) caffeinate=\(caffeinated) command=\(runningCommand) cpu=\(busyCPU) sinceWrite=\(sinceWrite ?? -1, format: .fixed(precision: 0)) busy=\(busy)")
             codeOn = code.feed(busy, immediately: caffeinated, start: Self.startSamples, stop: Self.stopSamples)
         }
 
@@ -326,6 +330,20 @@ nonisolated enum ClaudeCodeProcess {
         return resolve(script).hasSuffix(scriptSuffix)
     }
 
+    /// Instantánea del entorno que carga el shell de cada comando de la herramienta Bash.
+    static let shellSnapshotMarker = "/shell-snapshots/snapshot-"
+    static let shellNames: Set<String> = ["zsh", "bash", "sh", "fish"]
+
+    /// `arguments` de un shell hijo de Claude Code que ejecuta un comando de la herramienta
+    /// Bash (en primer plano o en segundo). Otros shells hijos, como los que vigilan git,
+    /// siguen abiertos con la sesión en reposo y no cuentan.
+    static func isToolShell(arguments: [String]) -> Bool {
+        guard let shell = arguments.first,
+              shellNames.contains((shell as NSString).lastPathComponent)
+        else { return false }
+        return arguments.dropFirst().contains { $0.contains(shellSnapshotMarker) }
+    }
+
     /// Ruta real de `path` si es absoluta; si es relativa (al directorio del proceso), tal cual.
     static func resolvingSymlinks(_ path: String) -> String {
         guard path.hasPrefix("/"), let real = realpath(path, nil) else { return path }
@@ -392,6 +410,17 @@ nonisolated private struct ProcessTable {
                 ancestor = parents[current]
             }
             return false
+        }
+    }
+
+    /// Algún hijo directo de `owners` es un shell ejecutando un comando de Claude Code.
+    func hasToolShell(under owners: Set<pid_t>) -> Bool {
+        names.contains { pid, name in
+            guard ClaudeCodeProcess.shellNames.contains(name),
+                  let parent = parents[pid], owners.contains(parent),
+                  let block = ProcessArguments.read(pid: pid)
+            else { return false }
+            return ClaudeCodeProcess.isToolShell(arguments: ProcessArguments.arguments(in: block))
         }
     }
 
