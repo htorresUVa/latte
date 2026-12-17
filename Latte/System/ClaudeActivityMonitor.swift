@@ -31,6 +31,8 @@ extension ClaudeActivity {
 /// - Ejecuta un comando: la herramienta Bash lanza cada comando en un shell hijo que carga
 ///   su instantánea del entorno (`…/shell-snapshots/snapshot-….sh`). Cubre las tareas en
 ///   segundo plano, durante las que Claude Code espera sin `caffeinate`, CPU ni transcript.
+///   Un comando que no acaba (`npm run dev`, `tail -f`) sigue abierto aunque Claude termine:
+///   como única señal cuenta solo hasta `CommandLimit.window` después de la última de otro tipo.
 ///
 /// **App de Claude** (chat): mientras genera una respuesta sus procesos gastan CPU de
 /// forma sostenida; abierta y en reposo, casi nada. Usarla (desplazarse, cambiar de chat)
@@ -154,6 +156,7 @@ nonisolated final class ClaudeActivitySampler: ClaudeActivitySampling, @unchecke
     private var cpuTimes: [pid_t: UInt64] = [:]
     private var lastSampleAt: UInt64 = 0
     private var code = Hysteresis()
+    private var commandLimit = CommandLimit()
     private var app = Hysteresis()
     private let transcripts = TranscriptWatcher()
 
@@ -163,6 +166,7 @@ nonisolated final class ClaudeActivitySampler: ClaudeActivitySampling, @unchecke
         cpuTimes = [:]
         lastSampleAt = 0
         code = Hysteresis()
+        commandLimit = CommandLimit()
         app = Hysteresis()
         transcripts.reset()
     }
@@ -192,13 +196,16 @@ nonisolated final class ClaudeActivitySampler: ClaudeActivitySampling, @unchecke
             codeOn = false
         } else {
             let caffeinated = table.hasCaffeinate(under: Set(codePIDs))
-            let runningCommand = !caffeinated && table.hasToolShell(under: Set(codePIDs))
+            let toolShell = !caffeinated && table.hasToolShell(under: Set(codePIDs))
             let busyCPU = usages(codePIDs).contains { $0 >= Self.codeBusyCPU }
             let sinceWrite = caffeinated ? nil : transcripts.secondsSinceLastWrite(in: table.configDirectories(of: codePIDs))
             let fresh = sinceWrite.map { $0 <= Self.transcriptFresh } ?? false
             // Sin transcripts que mirar (ruta desconocida), la CPU basta.
             let cpuCounts = code.isOn || sinceWrite.map { $0 <= Self.transcriptRecent } ?? true
-            let busy = caffeinated || runningCommand || fresh || (busyCPU && cpuCounts)
+            let otherSignal = caffeinated || fresh || (busyCPU && cpuCounts)
+            let runningCommand = commandLimit.counts(
+                command: toolShell, otherSignal: otherSignal, at: TimeInterval(now) / 1e9)
+            let busy = otherSignal || runningCommand
             Self.log.debug("code pids=\(codePIDs.count) caffeinate=\(caffeinated) command=\(runningCommand) cpu=\(busyCPU) sinceWrite=\(sinceWrite ?? -1, format: .fixed(precision: 0)) busy=\(busy)")
             codeOn = code.feed(busy, immediately: caffeinated, start: Self.startSamples, stop: Self.stopSamples)
         }
@@ -228,6 +235,24 @@ extension ClaudeActivityMonitor {
     /// está usando. Ya en marcha, basta la CPU: tocar el ratón no corta una respuesta.
     nonisolated static func appIsBusy(cpu: Double, userIdle: TimeInterval, alreadyOn: Bool) -> Bool {
         cpu >= appBusyCPU && (alreadyOn || userIdle >= appUserIdle)
+    }
+}
+
+/// Un comando en marcha (shell de la herramienta Bash) como única señal de trabajo cuenta
+/// como mucho `window` segundos desde la última señal de otro tipo (`caffeinate`, transcript
+/// o CPU). Cubre una descarga larga sin que un servidor olvidado retenga el Mac para siempre.
+nonisolated struct CommandLimit {
+    static let window: TimeInterval = 60 * 60
+
+    /// Última señal de otro tipo; `nil` hasta la primera muestra.
+    private var lastOtherSignal: TimeInterval?
+
+    /// `now`: segundos de un reloj monótono.
+    mutating func counts(command: Bool, otherSignal: Bool, at now: TimeInterval) -> Bool {
+        // Sin referencia (Latte arranca con el comando ya en marcha), se empieza a contar ahora.
+        if otherSignal || lastOtherSignal == nil { lastOtherSignal = now }
+        guard command, let last = lastOtherSignal else { return false }
+        return now - last <= Self.window
     }
 }
 
