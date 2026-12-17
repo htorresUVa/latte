@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Latte
 
@@ -89,6 +90,57 @@ struct ClaudeCodeProcessTests {
 
     @Test func nonShellMentioningASnapshotDoesNotCount() {
         #expect(!ClaudeCodeProcess.isToolShell(arguments: ["cat", "/x/shell-snapshots/snapshot-zsh-1.sh"]))
+    }
+
+    // MARK: Límite de un comando como única señal
+
+    /// Pasa las muestras `(comando, otra señal, segundo)` por un límite nuevo.
+    private static func feed(_ samples: [(command: Bool, other: Bool, at: TimeInterval)]) -> [Bool] {
+        var limit = CommandLimit()
+        return samples.map { limit.counts(command: $0.command, otherSignal: $0.other, at: $0.at) }
+    }
+
+    /// Claude lanza una descarga de 15 minutos y se queda esperando: cuenta hasta que acaba.
+    @Test func commandEndingWithinTheLimitCountsUntilItEnds() {
+        let counts = Self.feed([
+            (false, true, 0),
+            (true, false, 5),
+            (true, false, 15 * 60),
+            (false, false, 15 * 60 + 5),
+        ])
+        #expect(counts == [false, true, true, false])
+    }
+
+    /// Un `npm run dev` olvidado: deja de contar al pasar el límite sin otras señales.
+    @Test func commandOutlastingTheLimitStopsCounting() {
+        let window = CommandLimit.window
+        let counts = Self.feed([
+            (true, true, 0),
+            (true, false, window),
+            (true, false, window + 5),
+            (true, false, 3 * 3600),
+        ])
+        #expect(counts == [true, true, false, false])
+    }
+
+    /// Si Claude vuelve a trabajar con el servidor abierto, el límite empieza de nuevo.
+    @Test func newWorkRestartsTheLimit() {
+        let counts = Self.feed([
+            (true, true, 0),
+            (true, false, 2 * 3600),
+            (true, true, 2 * 3600 + 5),
+            (true, false, 2 * 3600 + 30 * 60),
+        ])
+        #expect(counts == [true, false, true, true])
+    }
+
+    /// Latte arranca con el comando ya en marcha: el límite cuenta desde ese momento.
+    @Test func commandAlreadyRunningAtStartCountsFromThen() {
+        let counts = Self.feed([
+            (true, false, 1000),
+            (true, false, 1000 + CommandLimit.window + 5),
+        ])
+        #expect(counts == [true, false])
     }
 }
 
